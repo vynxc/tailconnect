@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/vynxc/tailconnect/internal/discovery"
 	"github.com/vynxc/tailconnect/internal/link"
 	"github.com/vynxc/tailconnect/internal/paircode"
 	"github.com/vynxc/tailconnect/internal/protocol"
@@ -240,6 +241,7 @@ func agent(args []string) {
 	socks := fs.String("socks", "", "local SOCKS5 listen address, e.g. 127.0.0.1:1080")
 	noAutoADB := fs.Bool("no-auto-adb", false, "do not create local forwards for discovered wireless-debugging endpoints")
 	saveCode := fs.Bool("save", false, "save the code for future reconnects")
+	discover := fs.String("discover-interface", "", "discover SSDP and mDNS services on this IPv4 LAN interface")
 	gatewayAllow := &stringList{}
 	fs.Var(gatewayAllow, "gateway-allow", "permit gateway SOCKS connections to a private IP or CIDR on one TCP port (repeatable, e.g. 192.168.88.12:8060)")
 	expose := &stringList{}
@@ -295,6 +297,21 @@ func agent(args []string) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	if *discover != "" {
+		for _, e := range exposes {
+			if e.ID == "lan-discovery" {
+				fatal(fmt.Errorf("service lan-discovery already used by --discover-interface"))
+			}
+		}
+		if len(exposes) >= 32 {
+			fatal(fmt.Errorf("no free service slot for LAN discovery"))
+		}
+		addr, err := discovery.Start(ctx, *discover)
+		if err != nil {
+			fatal(fmt.Errorf("LAN discovery on %s: %w", *discover, err))
+		}
+		exposes = append(exposes, link.Expose{ID: "lan-discovery", Label: "LAN discovery", Target: addr})
+	}
 	var jsonMu sync.Mutex
 	c, err := link.StartClient(ctx, link.ClientConfig{
 		Code:           parsed.Code,

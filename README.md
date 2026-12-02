@@ -51,6 +51,12 @@ The gateway lists a loopback SOCKS5 proxy named `agent-lan` in its service log. 
 curl --noproxy '' --socks5 127.0.0.1:1081 http://192.168.88.12:8060/query/apps
 ```
 
+### Discover TVs on the agent LAN
+
+On the agent, add `--discover-interface INTERFACE` to its existing service arguments and restart it. Use the IPv4 LAN interface facing the TVs (`ip route get 192.168.88.12` shows the interface after `dev`). The agent listens for SSDP and mDNS advertisements and sends multicast discovery queries at startup and once a minute, including queries for VizioCast, Google Cast and AirPlay.
+
+Read the newest `lan-discovery` URL in the gateway service log and GET it to retrieve JSON. SSDP records include the sender, service type, USN and description URL. mDNS records include service instances, advertised hosts and ports when provided. Several records can describe a single TV. An empty list means no current advertisements were observed. Discovery requires multicast on the selected LAN. Connecting to a discovered control endpoint still requires a matching agent-side access rule.
+
 ## Install
 
 ### 1. Install the Android app

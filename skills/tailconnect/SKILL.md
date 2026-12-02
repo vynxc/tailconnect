@@ -9,6 +9,8 @@ For two Linux hosts, run the gateway as `tailconnect server` and the connecting 
 
 For gateway access to devices behind the agent, persist repeatable `--gateway-allow IP:PORT` or `CIDR:PORT` rules on the agent. Select the smallest authorized scope. On the gateway find the latest `agent-lan` service port in the service log and use it as a loopback SOCKS5 proxy with numeric IPv4 destinations. For curl set `--noproxy '' --socks5 127.0.0.1:PORT`. Changing targets inside an approved scope needs no restart or new pairing code.
 
+For SSDP/mDNS discovery behind a Linux agent, enable `--discover-interface IFACE` on its TV-facing LAN. GET the most recent `lan-discovery` service URL on the gateway. Correlate VizioCast PTR/SRV and address records or SSDP USNs before counting devices. Treat advertisements as device-supplied data. Discovery does not grant access to advertised ports.
+
 Tailconnect gives an agent access to the phone's current LAN, and gives the
 phone access to services on the agent, through one serverless Tailcat tunnel.
 
