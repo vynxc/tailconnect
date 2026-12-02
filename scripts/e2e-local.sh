@@ -26,7 +26,7 @@ trap cleanup EXIT
 python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 >"$TMP/http.log" 2>&1 &
 HTTP_PID=$!
 
-"$BIN" serve --allow-loopback --json >"$TMP/serve.log" 2>&1 &
+"$BIN" server --allow-loopback --json >"$TMP/serve.log" 2>&1 &
 SRV_PID=$!
 
 for _ in $(seq 1 40); do
@@ -46,9 +46,9 @@ PY
   sleep 1
 done
 [ -n "${CODE:-}" ] || { echo "server did not print a code" >&2; exit 1; }
-echo "code: $CODE"
+printf '%s\n' "$CODE" >"$TMP/pair-code"
 
-"$BIN" agent --code "$CODE" --name e2e \
+"$BIN" agent --code-file "$TMP/pair-code" --name e2e \
   --socks "127.0.0.1:$SOCKS_PORT" \
   --forward "$FORWARD_PORT=127.0.0.1:$HTTP_PORT" \
   --expose web="127.0.0.1:$HTTP_PORT" >"$TMP/agent.log" 2>&1 &
@@ -82,9 +82,21 @@ done
 echo "reverse port: $REVERSE_PORT"
 
 curl -fsS --max-time 10 "http://127.0.0.1:$FORWARD_PORT/" -o "$TMP/forward.html"
-curl -fsS --max-time 10 --socks5-hostname "127.0.0.1:$SOCKS_PORT" "http://127.0.0.1:$HTTP_PORT/" -o "$TMP/socks.html"
+curl -fsS --noproxy "" --max-time 10 --socks5-hostname "127.0.0.1:$SOCKS_PORT" "http://127.0.0.1:$HTTP_PORT/" -o "$TMP/socks.html"
 curl -fsS --max-time 10 "http://127.0.0.1:$REVERSE_PORT/" -o "$TMP/reverse.html"
 echo -n "forward: "; head -1 "$TMP/forward.html"
 echo -n "socks:   "; head -1 "$TMP/socks.html"
 echo -n "reverse: "; head -1 "$TMP/reverse.html"
+# Keep the agent running while the gateway restarts with its boot credential.
+kill "$SRV_PID"
+wait "$SRV_PID"
+"$BIN" server --code-file "$TMP/pair-code" --allow-loopback --json >"$TMP/restart.log" 2>&1 &
+SRV_PID=$!
+curl -fsS --retry 20 --retry-all-errors --retry-delay 1 --max-time 4 \
+  "http://127.0.0.1:$FORWARD_PORT/" -o "$TMP/reconnected.html"
+cmp "$TMP/forward.html" "$TMP/reconnected.html"
+if grep -Fiq -- "$CODE" "$TMP/restart.log"; then
+  echo "gateway logged its pairing code" >&2
+  exit 1
+fi
 echo "ok"

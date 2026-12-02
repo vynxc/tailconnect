@@ -1,0 +1,18 @@
+[Unit]
+Description=Tailconnect server
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+DynamicUser=yes
+LoadCredential=pair-code:/etc/tailconnect/pair-code
+EnvironmentFile=/etc/tailconnect/server.conf
+ExecStart=/usr/local/bin/tailconnect server --code-file %d/pair-code $TAILCONNECT_ARGS
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

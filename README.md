@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/vynxc/tailconnect/actions/workflows/ci.yml/badge.svg)](https://github.com/vynxc/tailconnect/actions/workflows/ci.yml)
 
-Tailconnect pairs an Android phone with an agent over a **serverless Tailcat tunnel**. It is deliberately **not a VPN**:
+Tailconnect connects an Android phone or Linux gateway to an agent over a **serverless Tailcat tunnel**. It is deliberately **not a VPN**:
 
 - no `VpnService`
 - no TUN device
@@ -10,11 +10,46 @@ Tailconnect pairs an Android phone with an agent over a **serverless Tailcat tun
 - no Android VPN slot or key icon
 - only traffic explicitly sent through Tailconnect uses the tunnel
 
-The phone is the Tailcat server. The agent is the Tailcat client. One code gives both directions:
+The gateway runs the Tailcat server. The agent runs the client. One code gives both directions:
 
 - **Agent → phone LAN:** the agent can reach TVs, routers, NAS boxes, wireless-debugging ports, and other devices on the phone's current Wi-Fi/Ethernet network.
 - **Phone → agent services:** the agent can publish local or LAN services back to the phone as `http://localhost:<port>` bookmarks.
 
+
+## Connect two Linux servers
+
+Choose a gateway and an agent. On the gateway, run `tailconnect server --allow 192.168.1.50` in a private terminal, copy the generated pairing code, then stop it with Ctrl-C. Replace the example address with the host you want to share.
+
+For unattended operation, use the supplied systemd units on Linux with systemd 247 or newer. Build this checkout with `make build`. On each machine, install the binary and the unit for its role from the repository root:
+
+```bash
+role=server  # use agent on the second machine
+sudo install -m 755 bin/tailconnect /usr/local/bin/tailconnect
+sudo install -m 644 deploy/systemd/tailconnect-$role.service /etc/systemd/system/
+sudo install -d -m 700 /etc/tailconnect
+sudoedit /etc/tailconnect/pair-code
+sudoedit /etc/tailconnect/$role.conf
+```
+
+Put the same code on one line in both pair-code files. In `server.conf`, set `TAILCONNECT_ARGS="--allow 192.168.1.50"`. In `agent.conf`, set `TAILCONNECT_ARGS="--no-auto-adb --forward 8080=192.168.1.50:80"`. Adjust the destination and ports for your service.
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now tailconnect-$role
+systemctl status tailconnect-$role
+```
+
+In this example, opening `http://127.0.0.1:8080` on the agent reaches the gateway-side web server. The agent retries when the peer goes offline. Both units start at boot. After editing configuration, restart the affected unit. To remove autostart and stop the tunnel, run `sudo systemctl disable --now tailconnect-$role`.
+
+### Reach approved devices behind the agent
+
+Add a repeatable `--gateway-allow IP:PORT` or `--gateway-allow CIDR:PORT` to the agent arguments and restart the agent. For example, `--gateway-allow 192.168.88.12:8060` grants access to one Roku control endpoint. Approve a subnet such as `192.168.88.0/24:8060` if the gateway should select other devices on that port later. Each connection is checked on the agent. Omitting the flag disables this feature.
+
+The gateway lists a loopback SOCKS5 proxy named `agent-lan` in its service log. Read the port after each reconnect with `journalctl -u tailconnect-server -n 30`. It prefers 1081 and falls back to a free port. On older gateways the log displays an HTTP URL for every service. Use SOCKS5 for this one. Local processes on the gateway can use the proxy. Supply numeric private IPv4 destinations:
+
+```bash
+curl --noproxy '' --socks5 127.0.0.1:1081 http://192.168.88.12:8060/query/apps
+```
 
 ## Install
 

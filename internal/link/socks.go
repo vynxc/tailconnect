@@ -51,17 +51,17 @@ func (s *SocksServer) accept() {
 		if err != nil {
 			return
 		}
-		go s.handle(conn)
+		go serveSOCKS(conn, s.dial, true)
 	}
 }
 
-func (s *SocksServer) handle(conn net.Conn) {
+func serveSOCKS(conn net.Conn, dial dialFunc, resolveNames bool) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
 	if err := socksHandshake(conn); err != nil {
 		return
 	}
-	cmd, ap, err := socksRequest(conn)
+	cmd, ap, err := socksRequest(conn, resolveNames)
 	if err != nil {
 		return
 	}
@@ -70,7 +70,7 @@ func (s *SocksServer) handle(conn net.Conn) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	remote, err := s.dial(ctx, ap)
+	remote, err := dial(ctx, ap)
 	cancel()
 	if err != nil {
 		socksReply(conn, 0x05)
@@ -111,7 +111,7 @@ func socksHandshake(rw io.ReadWriter) error {
 	return err
 }
 
-func socksRequest(r io.Reader) (byte, netip.AddrPort, error) {
+func socksRequest(r io.Reader, resolveNames bool) (byte, netip.AddrPort, error) {
 	var hdr [4]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return 0, netip.AddrPort{}, err
@@ -129,6 +129,9 @@ func socksRequest(r io.Reader) (byte, netip.AddrPort, error) {
 		}
 		addr = netip.AddrFrom4(b)
 	case 3:
+		if !resolveNames {
+			return 0, netip.AddrPort{}, errors.New("gateway requests require an IP address")
+		}
 		var n [1]byte
 		if _, err := io.ReadFull(r, n[:]); err != nil {
 			return 0, netip.AddrPort{}, err

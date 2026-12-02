@@ -29,6 +29,7 @@ var (
 // stays on the agent: the phone only learns the ID, label and preferred local
 // port, never the agent's private address.
 type Service struct {
+	SOCKS5        bool   `json:"socks5,omitempty"`
 	ID            string `json:"id"`
 	Label         string `json:"label"`
 	Protocol      string `json:"protocol,omitempty"` // "tcp" (default)

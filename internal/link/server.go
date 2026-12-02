@@ -495,11 +495,15 @@ func newReverseSession(s *Server, sess *smux.Session, m protocol.Manifest) (*rev
 			return nil, fmt.Errorf("service %s: %w", svc.ID, err)
 		}
 		port := ln.Addr().(*net.TCPAddr).Port
+		scheme := "http"
+		if svc.SOCKS5 {
+			scheme = "socks5"
+		}
 		rs.services = append(rs.services, ServiceState{
 			ID:    svc.ID,
 			Label: labelOrID(svc),
 			Port:  port,
-			URL:   fmt.Sprintf("http://localhost:%d/", port),
+			URL:   fmt.Sprintf("%s://localhost:%d/", scheme, port),
 		})
 		rs.listens = append(rs.listens, ln)
 	}

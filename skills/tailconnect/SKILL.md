@@ -1,9 +1,13 @@
 ---
 name: tailconnect
-description: Pair an Android phone to this agent through a serverless Tailcat tunnel. Use when the user gives a Tailconnect code (for example ABCD-EFGH-JKMNP) and wants to reach devices on the phone's LAN, debug a phone or TV over ADB/TCP, publish a local service to the phone, or keep a persistent pairing across restarts. This is not a VPN and must never start a VpnService or change routes.
+description: Connect two Linux servers or pair an Android phone to this agent through a serverless Tailcat tunnel. Use when the user gives a Tailconnect code (for example ABCD-EFGH-JKMNP) and wants to reach devices on the phone's LAN, debug a phone or TV over ADB/TCP, publish a local service to the phone, or keep a persistent pairing across restarts. This is not a VPN and must never start a VpnService or change routes.
 ---
 
 # Tailconnect
+
+For two Linux hosts, run the gateway as `tailconnect server` and the connecting host as `tailconnect agent`. Use `--code-file PATH` on both with the same persistent pairing code. For boot startup use the matching units in `deploy/systemd/` and the “Connect two Linux servers” setup in the repository README. Verify a configured forward from the agent after startup.
+
+For gateway access to devices behind the agent, persist repeatable `--gateway-allow IP:PORT` or `CIDR:PORT` rules on the agent. Select the smallest authorized scope. On the gateway find the latest `agent-lan` service port in the service log and use it as a loopback SOCKS5 proxy with numeric IPv4 destinations. For curl set `--noproxy '' --socks5 127.0.0.1:PORT`. Changing targets inside an approved scope needs no restart or new pairing code.
 
 Tailconnect gives an agent access to the phone's current LAN, and gives the
 phone access to services on the agent, through one serverless Tailcat tunnel.

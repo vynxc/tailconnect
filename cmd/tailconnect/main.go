@@ -32,7 +32,7 @@ func main() {
 		os.Exit(2)
 	}
 	switch os.Args[1] {
-	case "serve":
+	case "server", "serve":
 		serve(os.Args[2:])
 	case "agent":
 		agent(os.Args[2:])
@@ -57,7 +57,7 @@ func usage() {
 	fmt.Fprintf(os.Stderr, `tailconnect %s
 
   tailconnect serve [flags]
-      Run the phone-side tunnel server on this machine and print a code.
+      Run the gateway on this host. "server" is an alias for "serve".
       --code reuses a persistent code; --secret only sets its secret.
       The Android app runs the same server; this command is for testing and
       for using a Linux/Android device as the network gateway.
@@ -88,6 +88,7 @@ Examples:
 
 func serve(args []string) {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	codeFile := fs.String("code-file", "", "read a persistent pairing code from a file and omit it from startup output")
 	secret := fs.String("secret", "", "12-character secret; empty generates one")
 	code := fs.String("code", "", "persistent pairing code to reuse across server restarts")
 	allow := &stringList{}
@@ -106,6 +107,7 @@ func serve(args []string) {
 	jsonState := fs.Bool("json", false, "print machine-readable JSON lines")
 	verbose := fs.Bool("verbose", false, "enable Tailcat networking logs")
 	_ = fs.Parse(args)
+	*code = resolveCode(*code, *codeFile)
 
 	policy, err := link.ParsePolicy(allow.values, *allowLoopback)
 	if err != nil {
@@ -152,6 +154,9 @@ func serve(args []string) {
 		Gateway:     *gateway,
 		DNSServers:  dns.values,
 		OnState: func(state link.ServerState) {
+			if *codeFile != "" {
+				state.Code = ""
+			}
 			if *jsonState {
 				jsonMu.Lock()
 				defer jsonMu.Unlock()
@@ -179,29 +184,64 @@ func serve(args []string) {
 		"controlPort": srv.ControlPort(),
 		"region":      srv.RegionID(),
 	}
+	if *codeFile != "" {
+		delete(started, "code")
+		delete(started, "link")
+	}
 	if *jsonState {
 		jsonMu.Lock()
 		_ = json.NewEncoder(os.Stdout).Encode(started)
 		jsonMu.Unlock()
 	} else {
 		fmt.Printf("tailconnect %s\n", version)
-		fmt.Printf("code:    %s\n", srv.Code())
-		fmt.Printf("link:    %s\n", paircode.Link(srv.Code()))
+		if *codeFile == "" {
+			fmt.Printf("code:    %s\n", srv.Code())
+			fmt.Printf("link:    %s\n", paircode.Link(srv.Code()))
+		}
 		fmt.Printf("policy:  %s\n", srv.Policy())
 		fmt.Printf("control: %d\n", srv.ControlPort())
 		fmt.Printf("region:  %d\n", srv.RegionID())
-		fmt.Printf("\nWaiting for the agent. Ctrl-C stops and invalidates the code.\n")
+		fmt.Printf("\nWaiting for the agent. Ctrl-C stops the server.\n")
 	}
 	<-ctx.Done()
 }
 
+func resolveCode(code, path string) string {
+	if path == "" {
+		return code
+	}
+	if code != "" {
+		fatal(fmt.Errorf("--code and --code-file cannot be combined"))
+	}
+	stored, err := readCodeFile(path)
+	if err != nil {
+		fatal(err)
+	}
+	return stored
+}
+
+func readCodeFile(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	parsed, err := paircode.ParseLink(strings.TrimSpace(string(data)))
+	if err != nil {
+		return "", fmt.Errorf("invalid pairing code in %s", path)
+	}
+	return parsed.Code, nil
+}
+
 func agent(args []string) {
 	fs := flag.NewFlagSet("agent", flag.ExitOnError)
+	codeFile := fs.String("code-file", "", "read a persistent pairing code from a file and omit it from startup output")
 	code := fs.String("code", "", "pairing code or tailconnect://pair/ link")
 	name := fs.String("name", "", "agent name shown on the phone")
 	socks := fs.String("socks", "", "local SOCKS5 listen address, e.g. 127.0.0.1:1080")
 	noAutoADB := fs.Bool("no-auto-adb", false, "do not create local forwards for discovered wireless-debugging endpoints")
 	saveCode := fs.Bool("save", false, "save the code for future reconnects")
+	gatewayAllow := &stringList{}
+	fs.Var(gatewayAllow, "gateway-allow", "permit gateway SOCKS connections to a private IP or CIDR on one TCP port (repeatable, e.g. 192.168.88.12:8060)")
 	expose := &stringList{}
 	forward := &stringList{}
 	fs.Var(expose, "expose", "id=host:port service to publish to the phone (repeatable)")
@@ -210,6 +250,8 @@ func agent(args []string) {
 	jsonState := fs.Bool("json", false, "print state changes as JSON lines")
 	verbose := fs.Bool("verbose", false, "enable Tailcat networking logs")
 	_ = fs.Parse(args)
+	*code = resolveCode(*code, *codeFile)
+
 	if *code == "" {
 		*code = os.Getenv("TAILCONNECT_CODE")
 	}
@@ -233,6 +275,14 @@ func agent(args []string) {
 		}
 		fmt.Fprintf(os.Stderr, "saved pairing code to %s\n", savedCodePathForDisplay())
 	}
+	var rules []link.GatewayRule
+	for _, raw := range gatewayAllow.values {
+		rule, err := link.ParseGatewayRule(raw)
+		if err != nil {
+			fatal(err)
+		}
+		rules = append(rules, rule)
+	}
 	exposes, err := parseExposes(expose.values)
 	if err != nil {
 		fatal(err)
@@ -250,6 +300,7 @@ func agent(args []string) {
 		Code:           parsed.Code,
 		Name:           *name,
 		Expose:         exposes,
+		GatewayRules:   rules,
 		Forwards:       forwards,
 		SOCKSListen:    *socks,
 		ControlPort:    uint16(*controlPort),
@@ -282,7 +333,9 @@ func agent(args []string) {
 	defer c.Close()
 
 	fmt.Printf("tailconnect agent %s\n", version)
-	fmt.Printf("code: %s\n", paircode.Format(parsed.Code))
+	if *codeFile == "" {
+		fmt.Printf("code: %s\n", paircode.Format(parsed.Code))
+	}
 	if *socks != "" {
 		fmt.Printf("socks: %s\n", *socks)
 	}

@@ -48,9 +48,10 @@ type ClientConfig struct {
 	Code string
 	Name string
 
-	Expose      []Expose
-	Forwards    []Forward
-	SOCKSListen string
+	GatewayRules []GatewayRule
+	Expose       []Expose
+	Forwards     []Forward
+	SOCKSListen  string
 
 	ControlPort    uint16
 	Logf           func(string, ...any)
@@ -109,6 +110,16 @@ type autoADBForward struct {
 }
 
 func StartClient(parent context.Context, cfg ClientConfig) (*Client, error) {
+	if len(cfg.GatewayRules) > 0 {
+		if len(cfg.Expose) >= maxServices {
+			return nil, errors.New("no service slot for gateway access")
+		}
+		for _, e := range cfg.Expose {
+			if strings.TrimSpace(e.ID) == gatewayService {
+				return nil, fmt.Errorf("service %q already used by --gateway-allow", gatewayService)
+			}
+		}
+	}
 	if cfg.ControlPort == 0 {
 		cfg.ControlPort = protocol.DefaultControlPort
 	}
@@ -334,6 +345,9 @@ func (c *Client) sendManifest(sess *smux.Session) error {
 			ID: id, Label: label, Protocol: "tcp", PreferredPort: port,
 		})
 	}
+	if len(c.cfg.GatewayRules) > 0 {
+		m.Services = append(m.Services, protocol.Service{ID: gatewayService, SOCKS5: true, Label: "Agent LAN (SOCKS5)", Protocol: "tcp", PreferredPort: 1081})
+	}
 	return protocol.WriteMessage(stream, m)
 }
 
@@ -357,6 +371,10 @@ func (c *Client) servePhoneStream(stream *smux.Stream) {
 	_ = stream.SetDeadline(time.Time{})
 	if h.Kind == protocol.StreamKindContext {
 		c.readContext(stream)
+		return
+	}
+	if h.Service == gatewayService && len(c.cfg.GatewayRules) > 0 {
+		serveSOCKS(stream, c.dialGateway, false)
 		return
 	}
 	var target string
