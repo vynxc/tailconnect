@@ -43,6 +43,8 @@ In this example, opening `http://127.0.0.1:8080` on the agent reaches the gatewa
 
 ### Reach approved devices behind the agent
 
+For whole-network access, set `--gateway-allow private` on the agent once. The gateway can then connect to any TCP port on any reachable RFC 1918 IPv4 address through its loopback SOCKS5 proxy. For one subnet with all TCP ports, use a rule such as `--gateway-allow 192.168.88.0/24:*`. SSDP and mDNS discovery run on the agent interface selected with `--discover-interface`.
+
 Add a repeatable `--gateway-allow IP:PORT` or `--gateway-allow CIDR:PORT` to the agent arguments and restart the agent. For example, `--gateway-allow 192.168.88.12:8060` grants access to one Roku control endpoint. Approve a subnet such as `192.168.88.0/24:8060` if the gateway should select other devices on that port later. Each connection is checked on the agent. Omitting the flag disables this feature.
 
 The gateway lists a loopback SOCKS5 proxy named `agent-lan` in its service log. Read the port after each reconnect with `journalctl -u tailconnect-server -n 30`. It prefers 1081 and falls back to a free port. On older gateways the log displays an HTTP URL for every service. Use SOCKS5 for this one. Local processes on the gateway can use the proxy. Supply numeric private IPv4 destinations:

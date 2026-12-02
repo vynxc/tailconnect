@@ -243,7 +243,7 @@ func agent(args []string) {
 	saveCode := fs.Bool("save", false, "save the code for future reconnects")
 	discover := fs.String("discover-interface", "", "discover SSDP and mDNS services on this IPv4 LAN interface")
 	gatewayAllow := &stringList{}
-	fs.Var(gatewayAllow, "gateway-allow", "permit gateway SOCKS connections to a private IP or CIDR on one TCP port (repeatable, e.g. 192.168.88.12:8060)")
+	fs.Var(gatewayAllow, "gateway-allow", "agent LAN TCP access: private for all reachable private IPv4 networks, or IP/CIDR:port (use * for all ports; repeatable)")
 	expose := &stringList{}
 	forward := &stringList{}
 	fs.Var(expose, "expose", "id=host:port service to publish to the phone (repeatable)")
