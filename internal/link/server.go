@@ -61,6 +61,7 @@ type ServerState struct {
 }
 
 type ServerConfig struct {
+	ShareDial func(uint16) (net.Conn, error)
 	// Secret is the 12-character part of the code. If empty, one is generated.
 	Secret string
 
@@ -96,14 +97,16 @@ type ServerConfig struct {
 }
 
 type Server struct {
-	srv    *tailcat.Server
-	ln     net.Listener
-	code   string
-	region tailcfg.DERPRegionID
-	addr   tailcat.Addr
-	policy Policy
-	port   uint16
-	logf   func(string, ...any)
+	shareDial func(uint16) (net.Conn, error)
+	grants    []protocol.PublishedService
+	srv       *tailcat.Server
+	ln        net.Listener
+	code      string
+	region    tailcfg.DERPRegionID
+	addr      tailcat.Addr
+	policy    Policy
+	port      uint16
+	logf      func(string, ...any)
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -168,6 +171,7 @@ func StartServer(parent context.Context, cfg ServerConfig) (*Server, error) {
 	}
 	s := &Server{
 		policy:     cfg.Policy,
+		shareDial:  cfg.ShareDial,
 		port:       cfg.ControlPort,
 		logf:       func(format string, args ...any) { logf(paircode.Redact(fmt.Sprintf(format, args...))) },
 		ctx:        ctx,
@@ -351,15 +355,14 @@ func (s *Server) handleControl(conn net.Conn) {
 		s.logf("context stream: %v", err)
 	}
 
-	// Accept and discard agent-opened streams after the manifest. The phone is
-	// the side that opens service streams; anything else is unexpected.
+	// Additional agent-opened streams may request a service assigned to this identity.
 	go func() {
 		for {
 			st, err := sess.AcceptStream()
 			if err != nil {
 				return
 			}
-			st.Close()
+			go s.serveGrant(st, sess)
 		}
 	}()
 
@@ -597,6 +600,8 @@ func (s *Server) ReadContextInput(r io.Reader) error {
 }
 
 func (s *Server) sendContext() {
+	s.contextMu.Lock()
+	defer s.contextMu.Unlock()
 	ctx := s.contextSnapshot()
 	s.ctxMu.Lock()
 	out := s.contextOut
@@ -604,8 +609,8 @@ func (s *Server) sendContext() {
 	if out == nil {
 		return
 	}
-	s.contextMu.Lock()
-	defer s.contextMu.Unlock()
+	out.SetWriteDeadline(time.Now().Add(dialTimeout))
+	defer out.SetWriteDeadline(time.Time{})
 	if err := protocol.WriteMessage(out, ctx); err != nil {
 		s.ctxMu.Lock()
 		if s.contextOut == out {
@@ -627,6 +632,7 @@ func (s *Server) contextSnapshot() protocol.PhoneContext {
 			})
 		}
 	}
+	grants := append([]protocol.PublishedService(nil), s.grants...)
 	policy := s.policy
 	s.mu.Unlock()
 	sort.Slice(services, func(i, j int) bool { return services[i].ID < services[j].ID })
@@ -646,6 +652,7 @@ func (s *Server) contextSnapshot() protocol.PhoneContext {
 		ControlPort:   int(s.port),
 		Region:        int(s.region),
 		Services:      services,
+		Grants:        grants,
 		ADB:           adb,
 		Discovered:    mdns,
 	}

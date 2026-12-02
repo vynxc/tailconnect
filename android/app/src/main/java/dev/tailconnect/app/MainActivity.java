@@ -43,6 +43,9 @@ public class MainActivity extends AppCompatActivity implements TailconnectState.
     private LinearLayout servicesBox;
     private MaterialButton startButton;
     private MaterialButton stopButton;
+    private MaterialButton joinButton;
+    private MaterialButton wifiButton;
+    private MaterialCardView codeCard;
     private MaterialCheckBox loopback;
     private MaterialCheckBox persistent;
     private TextView codeLabel;
@@ -102,11 +105,17 @@ public class MainActivity extends AppCompatActivity implements TailconnectState.
         stopButton.setOnClickListener(v -> stopTunnel());
         controls.addView(stopButton, weight());
         root.addView(controls);
+        joinButton = button("Join hub", false);
+        joinButton.setOnClickListener(v -> joinHub());
+        root.addView(joinButton);
+        wifiButton = button("Share this Wi-Fi", false);
+        wifiButton.setOnClickListener(v -> changeWifiSharing());
+        root.addView(wifiButton);
 
         codeLabel = label("PAIR CODE", dp(20));
         root.addView(codeLabel);
 
-        MaterialCardView codeCard = card();
+        codeCard = card();
         LinearLayout codeBody = cardBody(codeCard, dp(18));
         codeView = text("—", 26, Typeface.MONOSPACE,
                 color(com.google.android.material.R.attr.colorOnSurface));
@@ -272,6 +281,69 @@ public class MainActivity extends AppCompatActivity implements TailconnectState.
         }
     }
 
+    private void joinHub() {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(24), dp(8), dp(24), 0);
+        android.widget.EditText code = new android.widget.EditText(this);
+        code.setSingleLine(true);
+        code.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        boolean saved = CodeStore.loadHub(this) != null;
+        code.setHint(saved ? "Leave blank to use saved pairing" : "Pairing code");
+        form.addView(code);
+        MaterialCheckBox wifi = new MaterialCheckBox(this);
+        wifi.setText("Share this Wi-Fi");
+        Net.LanInfo lan = Net.activeLanInfo(this);
+        android.net.ConnectivityManager cm = getSystemService(android.net.ConnectivityManager.class);
+        android.net.Network network = cm.getActiveNetwork();
+        wifi.setEnabled(network != null && lan.type.equals("wifi") && !lan.prefix.isEmpty());
+        form.addView(wifi);
+        new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Join hub").setView(form)
+            .setNegativeButton("Cancel", null).setPositiveButton("Connect", (dialog, which) -> {
+                String entered = code.getText().toString().trim();
+                if (!entered.isEmpty()) {
+                    entered = entered.toUpperCase(java.util.Locale.ROOT).replace("-", "").replace(" ", "");
+                    if (!entered.matches("[23456789ABCDEFGHJKMNPQRSTVWXYZ]{13}")) {
+                        Toast.makeText(this, "Enter the 13-character hub code", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    CodeStore.saveHub(this, entered);
+                }
+                if ((!entered.isEmpty() && !entered.equals(CodeStore.loadHub(this))) || CodeStore.loadHub(this)==null) {
+                    Toast.makeText(this, "Could not save pairing code", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                connectHub(TailconnectService.ACTION_JOIN, wifi.isChecked() ? network : null, lan.prefix);
+            }).show();
+    }
+
+    private void connectHub(String action, android.net.Network approved, String prefix) {
+        Intent intent = new Intent(this, TailconnectService.class).setAction(action);
+        if (approved != null) {
+            intent.putExtra("approvedNetwork", approved.getNetworkHandle());
+            intent.putExtra("approvedPrefix", prefix);
+        }
+        startForegroundService(intent);
+    }
+
+    private void changeWifiSharing() {
+        if (!TailconnectState.get().policy.isEmpty()) {
+            connectHub(TailconnectService.ACTION_WIFI, null, "");
+            return;
+        }
+        android.net.Network network = getSystemService(android.net.ConnectivityManager.class).getActiveNetwork();
+        Net.LanInfo lan = Net.activeLanInfo(this);
+        if (network == null || !"wifi".equals(lan.type) || lan.prefix.isEmpty()) {
+            Toast.makeText(this, "Connect to a private Wi-Fi network first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new androidx.appcompat.app.AlertDialog.Builder(this)
+                .setMessage("Share devices on " + lan.prefix + " with the hub?")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Share", (dialog, which) -> connectHub(TailconnectService.ACTION_WIFI, network, lan.prefix))
+                .show();
+    }
+
     private void startTunnel() {
         CodeStore.setEnabled(this, persistent.isChecked());
         Intent i = new Intent(this, TailconnectService.class);
@@ -312,7 +384,9 @@ public class MainActivity extends AppCompatActivity implements TailconnectState.
     }
 
     private void render(TailconnectState.Snapshot s) {
-        statusView.setText(s.running ? (s.agentConnected ? "Connected" : "Waiting for agent") : "Stopped");
+        boolean hubMode = s.running && getSharedPreferences("session", MODE_PRIVATE).getBoolean("join", false);
+        String idle = hubMode ? "Connecting to hub" : "Waiting for agent";
+        statusView.setText(s.running ? (s.agentConnected ? "Connected" : idle) : "Stopped");
         codeView.setText(s.code.isEmpty() ? "—" : s.code);
         policyView.setText(s.policy.isEmpty() ? "No LAN shared" : s.policy);
         agentView.setVisibility(s.agentConnected ? View.VISIBLE : View.GONE);
@@ -321,6 +395,13 @@ public class MainActivity extends AppCompatActivity implements TailconnectState.
                 : "Agent: not connected");
         errorView.setText(s.error);
         errorView.setVisibility(s.error.isEmpty() ? View.GONE : View.VISIBLE);
+        wifiButton.setVisibility(hubMode ? View.VISIBLE : View.GONE);
+        wifiButton.setText(s.policy.isEmpty() ? "Share this Wi-Fi" : "Stop sharing Wi-Fi");
+        codeCard.setVisibility(hubMode ? View.GONE : View.VISIBLE);
+        codeLabel.setVisibility(hubMode ? View.GONE : View.VISIBLE);
+        persistent.setVisibility(hubMode ? View.GONE : View.VISIBLE);
+        loopback.setVisibility(hubMode ? View.GONE : View.VISIBLE);
+        joinButton.setVisibility(s.running ? View.GONE : View.VISIBLE);
         startButton.setVisibility(s.running ? View.GONE : View.VISIBLE);
         stopButton.setVisibility(s.running ? View.VISIBLE : View.GONE);
         loopback.setEnabled(!s.running);
@@ -359,7 +440,7 @@ public class MainActivity extends AppCompatActivity implements TailconnectState.
                     Toast.makeText(this, "No browser for " + svc.url, Toast.LENGTH_SHORT).show();
                 }
             });
-            if (!svc.url.startsWith("socks5://")) body.addView(open, matchWrap());
+            if (svc.url.startsWith("http://") || svc.url.startsWith("https://")) body.addView(open, matchWrap());
             LinearLayout.LayoutParams lp = matchWrap();
             lp.setMargins(0, dp(4), 0, dp(8));
             servicesBox.addView(card, lp);

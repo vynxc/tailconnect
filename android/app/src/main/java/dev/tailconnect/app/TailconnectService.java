@@ -36,7 +36,12 @@ public class TailconnectService extends Service {
     public static final String EXTRA_LOOPBACK = "loopback";
     public static final String EXTRA_PERSISTENT = "persistent";
 
-    private Process process;
+    public static final String ACTION_WIFI = "dev.tailconnect.app.WIFI";
+    public static final String ACTION_JOIN = "dev.tailconnect.app.JOIN";
+    private boolean joining;
+    private android.net.wifi.WifiManager.MulticastLock hubMulticast;
+    private android.net.ConnectivityManager.NetworkCallback networkWatch;
+    private volatile Process process;
     private Thread reader;
     private PowerManager.WakeLock wakeLock;
     private volatile boolean stopping;
@@ -63,13 +68,17 @@ public class TailconnectService extends Service {
             return START_NOT_STICKY;
         }
         startInForeground("Waiting for agent");
-        if (process != null && process.isAlive()) return START_NOT_STICKY;
+        boolean changeWifi = intent != null && ACTION_WIFI.equals(intent.getAction());
+        if (changeWifi && joining) stopHubProcess();
+        if (process != null && process.isAlive()) return joining ? START_STICKY : START_NOT_STICKY;
 
+        joining = intent == null ? getPreferencesForRole() : changeWifi || ACTION_JOIN.equals(intent.getAction());
+        getSharedPreferences("session", MODE_PRIVATE).edit().putBoolean("join",joining).apply();
         boolean allowLoopback = intent != null && intent.getBooleanExtra(EXTRA_LOOPBACK, false);
         persistent = intent != null
                 ? intent.getBooleanExtra(EXTRA_PERSISTENT, CodeStore.isEnabled(this))
                 : CodeStore.isEnabled(this);
-        CodeStore.setEnabled(this, persistent);
+        if (!joining) CodeStore.setEnabled(this, persistent);
         String savedCode = persistent ? CodeStore.load(this) : null;
         Net.LanInfo lan = Net.activeLanInfo(this);
         String prefix = lan.prefix;
@@ -86,50 +95,80 @@ public class TailconnectService extends Service {
 
         List<String> cmd = new ArrayList<>();
         cmd.add(bin.getAbsolutePath());
-        cmd.add("serve");
-        cmd.add("--json");
-        cmd.add("--parent-pid");
-        cmd.add(String.valueOf(android.os.Process.myPid()));
-        cmd.add("--phone-name");
-        cmd.add(Net.phoneName());
-        cmd.add("--app-version");
-        cmd.add(Net.appVersion(this));
-        cmd.add("--network-type");
-        cmd.add(lan.type);
-        if (savedCode != null && !savedCode.isEmpty()) {
-            cmd.add("--code");
-            cmd.add(savedCode);
+        android.net.ConnectivityManager cm = getSystemService(android.net.ConnectivityManager.class);
+        android.net.Network approved = cm.getActiveNetwork();
+        boolean shareWifi = joining && approved != null && intent != null &&
+                approved.getNetworkHandle()==intent.getLongExtra("approvedNetwork",-1) &&
+                lan.type.equals("wifi") && !lan.prefix.isEmpty() && lan.prefix.equals(intent.getStringExtra("approvedPrefix"));
+        if (joining) {
+            if (CodeStore.loadHub(this)==null) { fail("Missing hub pairing code"); return START_NOT_STICKY; }
+            cmd.add("agent"); cmd.add("--json"); cmd.add("--no-auto-adb");
+            cmd.add("--parent-pid"); cmd.add(String.valueOf(android.os.Process.myPid()));
+            if (shareWifi) {
+                cmd.add("--gateway-allow"); cmd.add(lan.prefix + ":*");
+                cmd.add("--discover-interface"); cmd.add(lan.interfaceName);
+                android.net.wifi.WifiManager wifi = getApplicationContext().getSystemService(android.net.wifi.WifiManager.class);
+                hubMulticast = wifi.createMulticastLock("tailconnect:hub-discovery");
+                hubMulticast.acquire();
+            }
+        } else {
+            cmd.add("serve");
+            cmd.add("--json");
+            cmd.add("--parent-pid");
+            cmd.add(String.valueOf(android.os.Process.myPid()));
+            cmd.add("--phone-name");
+            cmd.add(Net.phoneName());
+            cmd.add("--app-version");
+            cmd.add(Net.appVersion(this));
+            cmd.add("--network-type");
+            cmd.add(lan.type);
+            if (savedCode != null && !savedCode.isEmpty()) {
+                cmd.add("--code");
+                cmd.add(savedCode);
+            }
+            if (!lan.address.isEmpty()) {
+                cmd.add("--lan-address");
+                cmd.add(lan.address);
+            }
+            if (!lan.prefix.isEmpty()) {
+                cmd.add("--lan-prefix");
+                cmd.add(lan.prefix);
+                cmd.add("--allow");
+                cmd.add(lan.prefix);
+            }
+            if (!lan.gateway.isEmpty()) {
+                cmd.add("--gateway");
+                cmd.add(lan.gateway);
+            }
+            for (String dns : lan.dns) {
+                cmd.add("--dns");
+                cmd.add(dns);
+            }
+            if (allowLoopback) cmd.add("--allow-loopback");
         }
-        if (!lan.address.isEmpty()) {
-            cmd.add("--lan-address");
-            cmd.add(lan.address);
-        }
-        if (!lan.prefix.isEmpty()) {
-            cmd.add("--lan-prefix");
-            cmd.add(lan.prefix);
-            cmd.add("--allow");
-            cmd.add(lan.prefix);
-        }
-        if (!lan.gateway.isEmpty()) {
-            cmd.add("--gateway");
-            cmd.add(lan.gateway);
-        }
-        for (String dns : lan.dns) {
-            cmd.add("--dns");
-            cmd.add(dns);
-        }
-        if (allowLoopback) cmd.add("--allow-loopback");
 
         try {
             ProcessBuilder pb = new ProcessBuilder(cmd);
             pb.redirectErrorStream(true);
             pb.environment().put("HOME", getFilesDir().getAbsolutePath());
+            if (joining) pb.environment().put("TAILCONNECT_CODE", CodeStore.loadHub(this));
+            if (shareWifi) {
+                java.net.NetworkInterface iface = java.net.NetworkInterface.getByName(lan.interfaceName);
+                if (iface == null) throw new IllegalStateException("Wi-Fi interface disappeared");
+                pb.environment().put("TAILCONNECT_WIFI_INDEX", Integer.toString(iface.getIndex()));
+                pb.environment().put("TAILCONNECT_WIFI_IP", lan.address);
+            }
             process = pb.start();
             stdin = process.getOutputStream();
             stopping = false;
             TailconnectState.set(new TailconnectState.Snapshot(
-                    true, false, "", "", prefix == null ? "" : prefix, "", "", 0, null));
+                    true, false, "", "", joining && !shareWifi ? "" : prefix, joining ? "hub" : "", "", 0, null));
             startReader();
+            if (joining) {
+                if (shareWifi) watchWifi(cm,approved,lan.prefix);
+                startInForeground("Connecting to hub");
+                return START_STICKY;
+            }
             discovery = new Discovery(this, this::sendDiscovery);
             discovery.start();
             startInForeground(prefix == null ? "Waiting for agent (no LAN)" : "Sharing " + prefix);
@@ -140,21 +179,62 @@ public class TailconnectService extends Service {
         }
     }
 
+    private void stopHubProcess() {
+        if (networkWatch != null) {
+            getSystemService(android.net.ConnectivityManager.class).unregisterNetworkCallback(networkWatch);
+            networkWatch = null;
+        }
+        releaseMulticast();
+        Process previous = process;
+        process = null;
+        if (previous != null) previous.destroyForcibly();
+    }
+
+    private void releaseMulticast() {
+        if (hubMulticast != null && hubMulticast.isHeld()) hubMulticast.release();
+        hubMulticast = null;
+    }
+
+    private boolean getPreferencesForRole() {
+        return getSharedPreferences("session", MODE_PRIVATE).getBoolean("join", false);
+    }
+
+    private void watchWifi(android.net.ConnectivityManager cm,android.net.Network approved,String prefix) {
+        networkWatch = new android.net.ConnectivityManager.NetworkCallback() {
+            private void check(boolean lost) {
+                if (lost || !approved.equals(cm.getActiveNetwork()) || !prefix.equals(Net.activeLanPrefix(TailconnectService.this))) {
+                    android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+                    handler.post(() -> {
+                        if (networkWatch != this) return;
+                        stopHubProcess();
+                        startForegroundService(new Intent(TailconnectService.this,TailconnectService.class).setAction(ACTION_JOIN));
+                    });
+                }
+            }
+            @Override public void onAvailable(android.net.Network n) { check(false); }
+            @Override public void onLost(android.net.Network n) { if (approved.equals(n)) check(true); }
+            @Override public void onLinkPropertiesChanged(android.net.Network n,android.net.LinkProperties lp) { check(false); }
+        };
+        cm.registerDefaultNetworkCallback(networkWatch);
+    }
+
     private void startReader() {
+        Process owned = process;
         reader = new Thread(() -> {
             int exit = -1;
             try (BufferedReader in = new BufferedReader(
-                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                    new InputStreamReader(owned.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = in.readLine()) != null) {
+                    if (process != owned) break;
                     if (line.startsWith("{")) handleJson(line);
                     else if (!line.isEmpty()) Log.i(TAG, line);
                 }
-                exit = process.waitFor();
+                exit = owned.waitFor();
             } catch (Exception e) {
                 if (!stopping) Log.w(TAG, "server reader: " + e.getMessage());
             }
-            if (!stopping) {
+            if (!stopping && owned == process) {
                 TailconnectState.Snapshot s = TailconnectState.get();
                 TailconnectState.set(s.withRunning(false).withError(
                         exit == 0 ? "" : "Server exited" + (exit > 0 ? " (" + exit + ")" : "")));
@@ -184,6 +264,20 @@ public class TailconnectService extends Service {
             JSONObject o = new JSONObject(line);
             String type = o.optString("type");
             TailconnectState.Snapshot old = TailconnectState.get();
+            if (joining) {
+                if (!o.has("connected")) return;
+                boolean connected=o.optBoolean("connected");
+                List<TailconnectState.Service> services = new ArrayList<>();
+                JSONObject context=o.optJSONObject("context");
+                JSONArray arr=context==null ? null : context.optJSONArray("grants");
+                if (connected && arr!=null) for (int i=0;i<arr.length();i++) {
+                    JSONObject item=arr.getJSONObject(i);
+                    services.add(new TailconnectState.Service(item.optString("id"),item.optString("label"),item.optInt("port"),item.optString("url")));
+                }
+                TailconnectState.set(new TailconnectState.Snapshot(true,connected,"","",old.policy,"hub","",o.optInt("regionId"),services));
+                startInForeground(connected ? "Connected to hub" : "Connecting to hub");
+                return;
+            }
             if ("started".equals(type)) {
                 String code = o.optString("code", "");
                 if (persistent && !code.isEmpty()) CodeStore.save(this, code);
@@ -274,6 +368,8 @@ public class TailconnectService extends Service {
     @Override
     public void onDestroy() {
         stopping = true;
+        releaseMulticast();
+        if (networkWatch != null) {getSystemService(android.net.ConnectivityManager.class).unregisterNetworkCallback(networkWatch);networkWatch=null;}
         if (discovery != null) discovery.stop();
         if (stdin != null) {
             try { stdin.close(); } catch (Exception ignored) {}

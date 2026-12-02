@@ -46,7 +46,13 @@ public final class CodeStore {
     }
 
     public static String load(Context c) {
-        String blob = prefs(c).getString(KEY_CODE, null);
+        return load(c, KEY_CODE);
+    }
+
+    public static String loadHub(Context c) { return load(c, "hub_code"); }
+
+    private static String load(Context c, String slot) {
+        String blob = prefs(c).getString(slot, null);
         if (blob == null || blob.isEmpty()) return null;
         try {
             byte[] raw = Base64.decode(blob, Base64.NO_WRAP);
@@ -55,7 +61,7 @@ public final class CodeStore {
             System.arraycopy(raw, 0, iv, 0, IV_BYTES);
             byte[] ct = new byte[raw.length - IV_BYTES];
             System.arraycopy(raw, IV_BYTES, ct, 0, ct.length);
-            SecretKey key = getKey(false);
+            SecretKey key = getKey(false,slot);
             if (key == null) return null;
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_BITS, iv));
@@ -67,9 +73,15 @@ public final class CodeStore {
     }
 
     public static void save(Context c, String code) {
+        save(c, KEY_CODE, code);
+    }
+
+    public static void saveHub(Context c, String code) { save(c, "hub_code", code); }
+
+    private static void save(Context c, String slot, String code) {
         if (code == null || code.isEmpty()) return;
         try {
-            SecretKey key = getKey(true);
+            SecretKey key = getKey(true,slot);
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.ENCRYPT_MODE, key);
             byte[] iv = cipher.getIV();
@@ -84,7 +96,7 @@ public final class CodeStore {
             byte[] out = new byte[iv.length + ct.length];
             System.arraycopy(iv, 0, out, 0, iv.length);
             System.arraycopy(ct, 0, out, iv.length, ct.length);
-            prefs(c).edit().putString(KEY_CODE, Base64.encodeToString(out, Base64.NO_WRAP)).apply();
+            prefs(c).edit().putString(slot, Base64.encodeToString(out, Base64.NO_WRAP)).apply();
         } catch (Exception e) {
             Log.w(TAG, "could not persist code");
         }
@@ -100,16 +112,17 @@ public final class CodeStore {
         }
     }
 
-    private static SecretKey getKey(boolean create) throws Exception {
+    private static SecretKey getKey(boolean create, String slot) throws Exception {
         KeyStore ks = KeyStore.getInstance(KEYSTORE);
         ks.load(null);
-        KeyStore.Entry entry = ks.getEntry(KEY_ALIAS, null);
+        String alias = slot.equals(KEY_CODE) ? KEY_ALIAS : KEY_ALIAS + ".hub";
+        KeyStore.Entry entry = ks.getEntry(alias, null);
         if (entry instanceof KeyStore.SecretKeyEntry) {
             return ((KeyStore.SecretKeyEntry) entry).getSecretKey();
         }
         if (!create) return null;
         KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE);
-        kg.init(new KeyGenParameterSpec.Builder(KEY_ALIAS,
+        kg.init(new KeyGenParameterSpec.Builder(alias,
                 KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)

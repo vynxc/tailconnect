@@ -16,6 +16,7 @@ const (
 	DefaultControlPort = 7000
 	MaxMessage         = 64 << 10
 
+	StreamKindGrant   = "grant"
 	StreamKindService = "service"
 	StreamKindContext = "context"
 )
@@ -46,6 +47,7 @@ type Manifest struct {
 // StreamHeader prefixes a stream opened by the phone. Service streams are the
 // original kind; context streams carry PhoneContext updates.
 type StreamHeader struct {
+	Port    uint16 `json:"port,omitempty"`
 	Version int    `json:"v"`
 	Kind    string `json:"kind,omitempty"`
 	Service string `json:"service,omitempty"`
@@ -63,10 +65,13 @@ type Network struct {
 
 // PublishedService is a reverse service the phone has made available.
 type PublishedService struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
-	Port  int    `json:"port"`
-	URL   string `json:"url"`
+	Target string `json:"target,omitempty"`
+	Scheme string `json:"scheme,omitempty"`
+	Source string `json:"source,omitempty"`
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	Port   int    `json:"port"`
+	URL    string `json:"url"`
 }
 
 // ADBService is a wireless-debugging endpoint discovered by the phone.
@@ -89,6 +94,7 @@ type DiscoveredService struct {
 // PhoneContext is sent by the phone as soon as an agent connects, and again
 // whenever the phone's services or discovery results change.
 type PhoneContext struct {
+	Grants        []PublishedService  `json:"grants,omitempty"`
 	Version       int                 `json:"v"`
 	Phone         string              `json:"phone,omitempty"`
 	App           string              `json:"app,omitempty"`
@@ -158,6 +164,11 @@ func ReadHeader(r io.Reader) (StreamHeader, error) {
 		return StreamHeader{}, ErrBadVersion
 	}
 	switch h.Kind {
+	case StreamKindGrant:
+		if h.Port < 1024 {
+			return StreamHeader{}, errors.New("invalid grant port")
+		}
+		return h, nil
 	case StreamKindContext:
 		return h, nil
 	case "", StreamKindService:

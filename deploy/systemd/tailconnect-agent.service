@@ -5,9 +5,11 @@ After=network-online.target
 
 [Service]
 DynamicUser=yes
+RuntimeDirectory=tailconnect-agent
+RuntimeDirectoryMode=0700
 LoadCredential=pair-code:/etc/tailconnect/pair-code
 EnvironmentFile=/etc/tailconnect/agent.conf
-ExecStart=/usr/local/bin/tailconnect agent --code-file %d/pair-code $TAILCONNECT_ARGS
+ExecStart=/usr/local/bin/tailconnect agent --code-file %d/pair-code --operator-socket %t/tailconnect-agent/control.sock $TAILCONNECT_ARGS
 Restart=on-failure
 RestartSec=10
 NoNewPrivileges=yes

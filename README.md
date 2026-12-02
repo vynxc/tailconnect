@@ -16,6 +16,21 @@ The gateway runs the Tailcat server. The agent runs the client. One code gives b
 - **Phone → agent services:** the agent can publish local or LAN services back to the phone as `http://localhost:<port>` bookmarks.
 
 
+## Connect two servers and a phone
+
+Keep the existing server-to-server code. On the Linux hub, install the updated binary and systemd unit, reload systemd, and restart the server. Run `sudo tailconnect status --json` to check that the original agent reconnected. The unit keeps additional peer credentials and grants in its private state directory.
+
+```bash
+sudo tailconnect peer add phone
+# Enter the new code in Join hub on Android.
+sudo tailconnect share --from vynxc-server --to phone --service roku --target 192.168.88.12:8060
+sudo tailconnect status --json
+```
+
+Open the shared service from the phone using its displayed local port. On the hub, `sudo tailconnect connect --peer vynxc-server 192.168.88.180 22` provides an SSH ProxyCommand transport. Use `sudo tailconnect forward --peer vynxc-server 192.168.88.12 8060` for an application that expects a local port. `sudo tailconnect discover --peer vynxc-server` reports discovery records with their source peer. Removing the phone with `sudo tailconnect peer remove phone` closes its session and deletes its shares.
+
+[Three-device setup and permissions](skills/tailconnect/references/hub.md) · [SSH, Git, file transfers and database clients](skills/tailconnect/references/clients.md)
+
 ## Connect two Linux servers
 
 Choose a gateway and an agent. On the gateway, run `tailconnect server --allow 192.168.1.50` in a private terminal, copy the generated pairing code, then stop it with Ctrl-C. Replace the example address with the host you want to share.
@@ -400,7 +415,7 @@ use the manual `--forward` commands in the skill.
 
 **Skill not found by the agent**  
 Preview with `npx skills add vynxc/tailconnect --list`, then install globally
-with `-g` or copy `skills/tailconnect/SKILL.md` into your agent's skills folder.
+with `-g` or copy the entire `skills/tailconnect` directory into your agent's skills folder.
 
 ## Development
 
@@ -409,6 +424,10 @@ make test
 go vet ./...
 ./scripts/e2e-local.sh   # uses official Tailcat DERP; needs network
 ```
+
+After `make build`, run `python3 scripts/e2e-hub.py` on Linux with OpenSSH client and server installed. It uses disposable keys, isolated peers and a real relay. Set `TAILCONNECT_LEGACY_BIN` to a previous binary to exercise the rolling upgrade. For passive FTP/FTPS coverage, install `pyftpdlib` and `pyOpenSSL` in a test virtual environment and set `TAILCONNECT_TEST_FTP=1`.
+
+For Android acceptance, install the debug APK with its x86_64 payload on a disposable API 30 userdebug emulator. Set `ANDROID_NDK_HOME`, put `adb` on PATH, and run `python3 scripts/e2e-android-hub.py emulator-SERIAL`. This fixture joins a test hub, uses the browser and an SSH client, toggles Wi-Fi, and kills the app process to exercise foreground-service recovery.
 
 Requirements:
 

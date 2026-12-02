@@ -71,6 +71,8 @@ type ADBForward struct {
 }
 
 type ClientState struct {
+	SOCKS     string                 `json:"socks,omitempty"`
+	Forwards  []Forward              `json:"forwards,omitempty"`
 	Connected bool                   `json:"connected"`
 	RegionID  int                    `json:"regionId,omitempty"`
 	Path      string                 `json:"path,omitempty"`
@@ -81,10 +83,12 @@ type ClientState struct {
 }
 
 type Client struct {
-	cfg      ClientConfig
-	parsed   paircode.Parsed
-	material paircode.Material
-	logf     func(string, ...any)
+	grantMu        sync.Mutex
+	grantListeners map[uint16]net.Listener
+	cfg            ClientConfig
+	parsed         paircode.Parsed
+	material       paircode.Material
+	logf           func(string, ...any)
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -161,7 +165,14 @@ func StartClient(parent context.Context, cfg ClientConfig) (*Client, error) {
 func (c *Client) State() ClientState {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.state
+	st := c.state
+	if c.socks != nil {
+		st.SOCKS = c.socks.Addr().String()
+	}
+	for _, fw := range c.forwards {
+		st.Forwards = append(st.Forwards, Forward{Listen: fw.ln.Addr().String(), Target: fw.target.String()})
+	}
+	return st
 }
 
 func (c *Client) Close() error {
@@ -177,6 +188,7 @@ func (c *Client) Close() error {
 		}
 		c.mu.Unlock()
 		c.closeADB()
+		c.syncGrants(nil)
 		close(c.closed)
 	})
 	return nil
@@ -211,8 +223,10 @@ func (c *Client) run() {
 			return
 		case <-c.sessionDone():
 			c.logf("tunnel closed; reconnecting")
+			c.syncGrants(nil)
 			c.mu.Lock()
 			c.state.Connected = false
+			c.state.Context = nil
 			c.state.Path = ""
 			c.mu.Unlock()
 			c.emit()
@@ -373,6 +387,9 @@ func (c *Client) servePhoneStream(stream *smux.Stream) {
 		c.readContext(stream)
 		return
 	}
+	if h.Kind == protocol.StreamKindGrant {
+		return
+	}
 	if h.Service == gatewayService && len(c.cfg.GatewayRules) > 0 {
 		serveSOCKS(stream, c.dialGateway, false)
 		return
@@ -408,6 +425,7 @@ func (c *Client) readContext(stream *smux.Stream) {
 }
 
 func (c *Client) handleContext(ctx protocol.PhoneContext) {
+	ctx.Grants = c.syncGrants(ctx.Grants)
 	adb := c.syncADB(ctx.ADB)
 	c.mu.Lock()
 	c.phoneCtx = &ctx
@@ -584,7 +602,11 @@ func (c *Client) dialTCP(ctx context.Context, ap netip.AddrPort) (net.Conn, erro
 	if tc == nil {
 		return nil, errors.New("not connected")
 	}
-	return tc.DialTCP(ctx, ap)
+	conn, err := tc.DialTCP(ctx, ap)
+	if err != nil {
+		return nil, err
+	}
+	return conn, nil
 }
 
 type candidate struct {

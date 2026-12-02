@@ -11,9 +11,10 @@ import (
 )
 
 type tcpForward struct {
-	ln     net.Listener
-	target netip.AddrPort
-	client *Client
+	grantPort uint16
+	ln        net.Listener
+	target    netip.AddrPort
+	client    *Client
 }
 
 func (c *Client) startLocalListeners() error {
@@ -67,7 +68,13 @@ func (f *tcpForward) accept() {
 
 func (f *tcpForward) handle(conn net.Conn) {
 	ctx, cancel := context.WithTimeout(f.client.ctx, dialTimeout)
-	remote, err := f.client.dialTCP(ctx, f.target)
+	var remote net.Conn
+	var err error
+	if f.grantPort != 0 {
+		remote, err = f.client.dialGrant(f.grantPort)
+	} else {
+		remote, err = f.client.dialTCP(ctx, f.target)
+	}
 	cancel()
 	if err != nil {
 		conn.Close()

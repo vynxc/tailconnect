@@ -9,10 +9,12 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -33,6 +35,10 @@ func main() {
 		os.Exit(2)
 	}
 	switch os.Args[1] {
+	case "status", "peer", "connect", "forward", "share", "discover":
+		if err := operator(os.Args[1], os.Args[2:]); err != nil {
+			fatal(err)
+		}
 	case "server", "serve":
 		serve(os.Args[2:])
 	case "agent":
@@ -56,6 +62,12 @@ func main() {
 
 func usage() {
 	fmt.Fprintf(os.Stderr, `tailconnect %s
+
+  tailconnect status [--json] [--role server|agent]
+  tailconnect discover --peer NAME
+  tailconnect peer add|remove NAME
+  tailconnect connect|forward [--peer NAME] HOST PORT
+  tailconnect share --from PEER --to PEER --service NAME --target IP:PORT
 
   tailconnect serve [flags]
       Run the gateway on this host. "server" is an alias for "serve".
@@ -90,6 +102,8 @@ Examples:
 func serve(args []string) {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	codeFile := fs.String("code-file", "", "read a persistent pairing code from a file and omit it from startup output")
+	socket := fs.String("operator-socket", "", "enable the local hub API on this private Unix socket")
+	stateFile := fs.String("peer-state", "", "private persistent hub configuration")
 	secret := fs.String("secret", "", "12-character secret; empty generates one")
 	code := fs.String("code", "", "persistent pairing code to reuse across server restarts")
 	allow := &stringList{}
@@ -122,27 +136,21 @@ func serve(args []string) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if *parentPID > 0 {
-		go func() {
-			t := time.NewTicker(5 * time.Second)
-			defer t.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-t.C:
-					if os.Getppid() != *parentPID {
-						stop()
-						return
-					}
-				}
-			}
-		}()
-	}
+	watchParent(ctx, *parentPID, stop)
 
 	var jsonMu sync.Mutex
+	var manager *hub
+	var dialShare func(uint16) (net.Conn, error)
+	if *socket != "" {
+		if *stateFile == "" {
+			fatal(fmt.Errorf("--peer-state required with --operator-socket"))
+		}
+		manager = newHub(ctx, *stateFile)
+		dialShare = func(p uint16) (net.Conn, error) { return manager.dialShare(primaryPeer, p) }
+	}
 	srv, err := link.StartServer(ctx, link.ServerConfig{
 		Secret:      *secret,
+		ShareDial:   dialShare,
 		Code:        *code,
 		Policy:      policy,
 		ControlPort: uint16(*controlPort),
@@ -175,6 +183,14 @@ func serve(args []string) {
 		fatal(err)
 	}
 	defer srv.Close()
+	if manager != nil {
+		if err := manager.load(srv); err != nil {
+			fatal(err)
+		}
+		if err := serveLocal(ctx, *socket, manager.command); err != nil {
+			fatal(err)
+		}
+	}
 	go func() { _ = srv.ReadContextInput(os.Stdin) }()
 
 	started := map[string]any{
@@ -207,6 +223,26 @@ func serve(args []string) {
 	<-ctx.Done()
 }
 
+func watchParent(ctx context.Context, parentPID int, stop func()) {
+	if parentPID > 0 {
+		go func() {
+			t := time.NewTicker(5 * time.Second)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					if os.Getppid() != parentPID {
+						stop()
+						return
+					}
+				}
+			}
+		}()
+	}
+}
+
 func resolveCode(code, path string) string {
 	if path == "" {
 		return code
@@ -235,12 +271,14 @@ func readCodeFile(path string) (string, error) {
 
 func agent(args []string) {
 	fs := flag.NewFlagSet("agent", flag.ExitOnError)
+	parentPID := fs.Int("parent-pid", 0, "stop when Android owner exits")
 	codeFile := fs.String("code-file", "", "read a persistent pairing code from a file and omit it from startup output")
 	code := fs.String("code", "", "pairing code or tailconnect://pair/ link")
 	name := fs.String("name", "", "agent name shown on the phone")
 	socks := fs.String("socks", "", "local SOCKS5 listen address, e.g. 127.0.0.1:1080")
 	noAutoADB := fs.Bool("no-auto-adb", false, "do not create local forwards for discovered wireless-debugging endpoints")
 	saveCode := fs.Bool("save", false, "save the code for future reconnects")
+	socket := fs.String("operator-socket", "", "enable local agent status and connect on a private Unix socket")
 	discover := fs.String("discover-interface", "", "discover SSDP and mDNS services on this IPv4 LAN interface")
 	gatewayAllow := &stringList{}
 	fs.Var(gatewayAllow, "gateway-allow", "agent LAN TCP access: private for all reachable private IPv4 networks, or IP/CIDR:port (use * for all ports; repeatable)")
@@ -296,6 +334,7 @@ func agent(args []string) {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	watchParent(ctx, *parentPID, stop)
 
 	if *discover != "" {
 		for _, e := range exposes {
@@ -306,7 +345,13 @@ func agent(args []string) {
 		if len(exposes) >= 32 {
 			fatal(fmt.Errorf("no free service slot for LAN discovery"))
 		}
-		addr, err := discovery.Start(ctx, *discover)
+		var addr string
+		if runtime.GOOS == "android" && os.Getenv("TAILCONNECT_WIFI_INDEX") != "" {
+			index, _ := strconv.Atoi(os.Getenv("TAILCONNECT_WIFI_INDEX"))
+			addr, err = discovery.StartOnInterface(ctx, &net.Interface{Index: index, Name: *discover}, net.ParseIP(os.Getenv("TAILCONNECT_WIFI_IP")))
+		} else {
+			addr, err = discovery.Start(ctx, *discover)
+		}
 		if err != nil {
 			fatal(fmt.Errorf("LAN discovery on %s: %w", *discover, err))
 		}
@@ -348,7 +393,28 @@ func agent(args []string) {
 		fatal(err)
 	}
 	defer c.Close()
+	if *socket != "" {
+		err := serveLocal(ctx, *socket, func(q localRequest) (localReply, net.Conn, error) {
+			switch q.Op {
+			case "status":
+				st := c.State()
+				return localReply{Agent: &st}, nil, nil
+			case "connect":
+				conn, err := c.DialHub(q.Peer, q.Target)
+				return localReply{}, conn, err
+			default:
+				return localReply{}, nil, fmt.Errorf("command requires hub")
+			}
+		})
+		if err != nil {
+			fatal(err)
+		}
+	}
 
+	if *jsonState {
+		<-ctx.Done()
+		return
+	}
 	fmt.Printf("tailconnect agent %s\n", version)
 	if *codeFile == "" {
 		fmt.Printf("code: %s\n", paircode.Format(parsed.Code))

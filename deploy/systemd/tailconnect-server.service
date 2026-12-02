@@ -5,9 +5,13 @@ After=network-online.target
 
 [Service]
 DynamicUser=yes
+RuntimeDirectory=tailconnect-server
+RuntimeDirectoryMode=0700
+StateDirectory=tailconnect-hub
+StateDirectoryMode=0700
 LoadCredential=pair-code:/etc/tailconnect/pair-code
 EnvironmentFile=/etc/tailconnect/server.conf
-ExecStart=/usr/local/bin/tailconnect server --code-file %d/pair-code $TAILCONNECT_ARGS
+ExecStart=/usr/local/bin/tailconnect server --code-file %d/pair-code --operator-socket %t/tailconnect-server/control.sock --peer-state %S/tailconnect-hub/peers.json $TAILCONNECT_ARGS
 Restart=on-failure
 RestartSec=10
 NoNewPrivileges=yes

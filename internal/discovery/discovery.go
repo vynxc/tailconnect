@@ -178,6 +178,15 @@ func Start(ctx context.Context, ifaceName string) (string, error) {
 	if local == nil {
 		return "", fmt.Errorf("interface %s has no IPv4 address", ifaceName)
 	}
+	return StartOnInterface(ctx, iface, local)
+}
+
+// StartOnInterface uses the interface identity supplied by Android's network
+// APIs. Android restricts netlink interface enumeration in child processes.
+func StartOnInterface(ctx context.Context, iface *net.Interface, local net.IP) (string, error) {
+	if iface.Index <= 0 || local.To4() == nil {
+		return "", fmt.Errorf("invalid IPv4 discovery interface")
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	success := false
 	defer func() {
